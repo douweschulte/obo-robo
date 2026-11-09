@@ -331,7 +331,7 @@ pub fn fix_psi_mod(
                 &mut obj.xref,
                 "FormalCharge",
                 format!(
-                    "{}{}",
+                    "\"{}{}\"",
                     charge.value.abs(),
                     if charge.value > 0 { '+' } else { '-' }
                 )
