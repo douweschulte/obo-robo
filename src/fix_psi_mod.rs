@@ -175,19 +175,19 @@ pub fn fix_psi_mod(
             (Some(base), Some(d), Some(f), Some((s, _))) => {
                 let reconstructed = &base + d;
                 if reconstructed != *f {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "DiffFormula '{d}' plus the origins '{base}' (summed '{reconstructed}') do not match with the Formula '{f}' difference is '{}' (summed - Formula)",
                         &reconstructed - f
                     )));
                 }
                 if reconstructed != *s {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "DiffFormula '{d}' plus the origins '{base}' (summed '{reconstructed}') do not match with the Smiles '{s}' difference is '{}' (summed - Smiles)",
                         &reconstructed - s
                     )));
                 }
                 if *f != *s {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "Formula '{f}' do not match with the Smiles '{s}' difference is '{}' (Formula - Smiles)",
                         f - s
                     )));
@@ -196,7 +196,7 @@ pub fn fix_psi_mod(
             (Some(base), Some(d), Some(f), None) => {
                 let reconstructed = &base + d;
                 if reconstructed != *f {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "DiffFormula '{d}' plus the origins '{base}' (summed '{reconstructed}') do not match with the Formula '{f}' difference is '{}' (summed - Formula)",
                         &reconstructed - f
                     )));
@@ -205,7 +205,7 @@ pub fn fix_psi_mod(
             (Some(base), Some(d), None, Some((s, _))) => {
                 let reconstructed = &base + d;
                 if reconstructed != *s {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "DiffFormula '{d}' plus the origins '{base}' (summed '{reconstructed}') do not match with the Smiles '{s}' difference is '{}' (summed - Smiles)",
                         &reconstructed - s
                     )));
@@ -218,7 +218,7 @@ pub fn fix_psi_mod(
             (Some(base), None, Some(f), Some((s, _))) => {
                 diff_formula = Some(f - base);
                 if *f != *s {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "Formula '{f}' do not match with the Smiles '{s}' difference is '{}' (Formula - Smiles)",
                         f - s
                     )));
@@ -233,7 +233,7 @@ pub fn fix_psi_mod(
             }
             (_, _, Some(f), Some((s, _))) => {
                 if *f != *s {
-                    errors.push((ErrorLevel::Error,obj.id.clone(), format!(
+                    errors.push((ErrorLevel::Warning,obj.id.clone(), format!(
                         "Formula '{f}' do not match with the Smiles '{s}' difference is '{}' (Formula - Smiles)",
                         f - s
                     )));
@@ -246,7 +246,7 @@ pub fn fix_psi_mod(
             if let Some(c) = charge {
                 if smiles_c != c {
                     errors.push((
-                        ErrorLevel::Error,
+                        ErrorLevel::Warning,
                         obj.id.clone(),
                         format!(
                             "The FormalCharge ({}) differs from the Smiles charge ({})",
@@ -341,6 +341,39 @@ pub fn fix_psi_mod(
             );
         }
 
+        if let Some(value) = obj
+            .xref
+            .iter_mut()
+            .find(|x| x.0.0.as_ref().is_some_and(|t| t.as_ref() == "Source"))
+            && !["natural", "artifact", "hypothetical", "none"]
+                .contains(&value.0.1.trim_matches('\"'))
+        {
+            errors.push((
+                ErrorLevel::Error,
+                obj.id.clone(),
+                format!(
+                    "The Source can only be one of: natural, artifact, hypothetical, or none, but it is: '{}'",
+                    value.0.1
+                ),
+            ));
+        }
+
+        if let Some(value) = obj
+            .xref
+            .iter_mut()
+            .find(|x| x.0.0.as_ref().is_some_and(|t| t.as_ref() == "TermSpec"))
+            && !["N-term", "C-term", "none"].contains(&value.0.1.trim_matches('\"'))
+        {
+            errors.push((
+                ErrorLevel::Error,
+                obj.id.clone(),
+                format!(
+                    "The TermSpec can only be one of: N-term, C-term, or none, but it is: '{}'",
+                    value.0.1
+                ),
+            ));
+        }
+
         // TODO: detect missing relationships like 'MOD:00842|(13)C labeled residue' 'MOD:00843|(15)N labeled residue' and 'MOD:00902|modified L-arginine residue'
         // TODO: figure out the logic of the tagged reagent differences to the labeled residue first 'MOD:01431|(2)H deuterium tagged reagent'
         // if let Some(formula) = diff_formula {
@@ -411,16 +444,14 @@ fn set_xref(
     insert: bool,
 ) {
     if remove {
-        xref.retain(|x| x.0.0.as_ref().is_some_and(|t| t.as_ref() != name))
-    } else {
-        if let Some(entry) = xref
-            .iter_mut()
-            .find(|x| x.0.0.as_ref().is_some_and(|t| t.as_ref() == name))
-        {
-            entry.0.1 = value;
-        } else if insert {
-            xref.push((OboIdentifier(Some(name.into()), value), Vec::new(), None));
-        }
+        xref.retain(|x| x.0.0.as_ref().is_some_and(|t| t.as_ref() != name));
+    } else if let Some(entry) = xref
+        .iter_mut()
+        .find(|x| x.0.0.as_ref().is_some_and(|t| t.as_ref() == name))
+    {
+        entry.0.1 = value;
+    } else if insert {
+        xref.push((OboIdentifier(Some(name.into()), value), Vec::new(), None));
     }
 }
 

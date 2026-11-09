@@ -25,6 +25,10 @@ use crate::{
     update_psi_mod::psi_mod_proper_style,
 };
 
+// TODO:
+// - detect if a change was major (and fail immediately), minor, or a patch
+// - ensure that failing PRs can't be merged (merge queue?)
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 #[allow(clippy::struct_excessive_bools)]
