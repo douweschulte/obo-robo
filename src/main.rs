@@ -658,7 +658,11 @@ fn interactive_session(ontology: &OboOntology) -> bool {
         .objects
         .iter()
         .enumerate()
-        .map(|(i, o)| (o.lines["name"][0].0.trim().to_ascii_lowercase(), i))
+        .filter_map(|(i, o)| {
+            o.lines
+                .get("name")
+                .map(|name| (name[0].0.trim().to_ascii_lowercase(), i))
+        })
         .collect();
     let synonym_index: HashMap<String, usize> = ontology
         .objects
@@ -675,8 +679,11 @@ fn interactive_session(ontology: &OboOntology) -> bool {
         .iter()
         .enumerate()
         .flat_map(|(i, o)| {
-            get_words(&o.lines["name"][0].0)
+            o.lines
+                .get("name")
+                .map(|name| get_words(&name[0].0))
                 .into_iter()
+                .flatten()
                 .chain(o.synonyms.iter().flat_map(move |s| get_words(&s.synonym)))
                 .chain(o.definition.iter().flat_map(|d| get_words(&d.0)))
                 .map(move |w| (w, i))
@@ -686,7 +693,19 @@ fn interactive_session(ontology: &OboOntology) -> bool {
         .objects
         .iter()
         .enumerate()
-        .map(|(i, o)| (o.id.clone(), i))
+        .flat_map(|(i, o)| {
+            [(o.id.clone(), i)].into_iter().chain(
+                o.lines
+                    .get("alt_id")
+                    .map(move |alt_ids| {
+                        alt_ids.into_iter().filter_map(move |(alt_id, _, _)| {
+                            alt_id.parse::<OboIdentifier>().ok().map(|ai| (ai, i))
+                        })
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
+        })
         .collect();
     let ancestors_index = ontology
         .objects
@@ -828,10 +847,10 @@ impl FromStr for InteractiveCommand {
             } else {
                 (None, a.len())
             };
-            if a.eq_ignore_ascii_case("ancestors") {
+            if a.eq_ignore_ascii_case("ancestors") || a.eq_ignore_ascii_case("a") {
                 return Ok(Self::Ancestors(depth, s[offset..].trim().to_string()));
             }
-            if a.eq_ignore_ascii_case("children") {
+            if a.eq_ignore_ascii_case("children") || a.eq_ignore_ascii_case("c") {
                 return Ok(Self::Children(depth, s[offset..].trim().to_string()));
             }
         }
