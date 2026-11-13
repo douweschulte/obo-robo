@@ -37,14 +37,21 @@ pub fn fix_xlmod(
                             .expect("Charged or additional mass in formula in XLMOD"),
                     );
 
-                    obj.property_values.insert(
+                    let mass = formula.monoisotopic_mass().value;
+                    if let Some(v) = obj.property_values.insert(
                         "monoIsotopicMass".into(),
-                        vec![(
-                            OboValue::Float(formula.monoisotopic_mass().value, "double", Some(6)),
-                            Vec::new(),
-                            None,
-                        )],
-                    );
+                        vec![(OboValue::Float(mass, "double", Some(6)), Vec::new(), None)],
+                    ) && let OboValue::Float(v, _, _) = v[0].0
+                        && (v - mass).abs() > 1.0
+                    {
+                        errors.push((
+                            ErrorLevel::Error,
+                            obj.id.clone(),
+                            format!(
+                                "The monoIsotopicMass value has changed drastically: before {v} now {mass}"
+                            ),
+                        ));
+                    }
                 }
                 Err(err) => errors.push((
                     ErrorLevel::Error,

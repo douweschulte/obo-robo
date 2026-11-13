@@ -58,6 +58,12 @@ struct Args {
     /// Fix the cross-ids to use the proper tag
     #[arg(long)]
     fix_cross_ids: bool,
+    /// Do not actually save the file after fixing, just give the errors, only works with fix
+    #[arg(long)]
+    dry_run: bool,
+    /// Ignore warnings just give the errors
+    #[arg(long)]
+    ignore_warnings: bool,
 }
 
 #[allow(clippy::unnecessary_wraps)] // Needed for clap
@@ -112,7 +118,11 @@ fn main() -> ExitCode {
 
     match &args.action {
         Action::Lint => {
-            print_errors(validate(&file, changed.as_ref()), args.gh_pr);
+            print_errors(
+                validate(&file, changed.as_ref()),
+                args.gh_pr,
+                args.ignore_warnings,
+            );
         }
         Action::Fmt => fmt(
             &file,
@@ -125,8 +135,8 @@ fn main() -> ExitCode {
 
             errors.extend(fix(&mut file, changed.as_ref(), args.fix_all));
             let error = !errors.iter().all(|(l, _, _)| *l == ErrorLevel::Warning);
-            
-            print_errors(errors, args.gh_pr);
+
+            print_errors(errors, args.gh_pr, args.ignore_warnings);
 
             if let Some(author) = args.bump {
                 if let Some([a, b, c]) = file
@@ -171,12 +181,14 @@ fn main() -> ExitCode {
                 }
             }
 
-            fmt(
-                &file,
-                args.new_path.as_ref().unwrap_or(&args.path),
-                !args.keep_ordering,
-                args.fix_cross_ids,
-            );
+            if !args.dry_run {
+                fmt(
+                    &file,
+                    args.new_path.as_ref().unwrap_or(&args.path),
+                    !args.keep_ordering,
+                    args.fix_cross_ids,
+                );
+            }
             if !args.gh_pr && error {
                 return 5.into();
             }
@@ -240,11 +252,28 @@ fn fmt(ontology: &OboOntology, path: impl AsRef<Path>, sort: bool, fix_cross_ids
     .unwrap();
 }
 
-fn print_errors(errors: Vec<(ErrorLevel, OboIdentifier, String)>, gh_pr: bool) {
-    for (level, mut items) in errors.into_iter().map(|(l, id, msg)| (l, (id, msg))).into_group_map().into_iter().sorted_by(|a, b| a.cmp(b).reverse()) {
+fn print_errors(
+    errors: Vec<(ErrorLevel, OboIdentifier, String)>,
+    gh_pr: bool,
+    ignore_warnings: bool,
+) {
+    for (level, mut items) in errors
+        .into_iter()
+        .map(|(l, id, msg)| (l, (id, msg)))
+        .into_group_map()
+        .into_iter()
+        .sorted_by(|a, b| a.cmp(b).reverse())
+    {
+        if ignore_warnings && level == ErrorLevel::Warning {
+            continue;
+        }
         items.sort_unstable();
         if gh_pr {
-            print!("<details><summary>{} {}s</summary>", items.len(), level.name());
+            print!(
+                "<details><summary>{} {}s</summary>",
+                items.len(),
+                level.name()
+            );
             for (id, err) in items {
                 print!(" - {id}: {}<br>", escape(&err));
             }
@@ -255,7 +284,7 @@ fn print_errors(errors: Vec<(ErrorLevel, OboIdentifier, String)>, gh_pr: bool) {
                 eprintln!("::{}::{id}::{err}", level.github_name());
             }
         }
-    } 
+    }
 }
 
 /// The level of an error
@@ -281,7 +310,7 @@ impl ErrorLevel {
         match self {
             Self::Warning => "Warning",
             Self::Error => "Error",
-            Self::InvalidatingError => "Invalidating Error"
+            Self::InvalidatingError => "Invalidating Error",
         }
     }
 }
@@ -364,6 +393,11 @@ fn validate(
 
             // Validate that the cross-ids are valid and written properly
             for id in cross_ids {
+                if id.0.as_ref().is_some_and(|i| i.eq_ignore_ascii_case("psi"))
+                    && ["XL", "MS", "PI"].contains(&id.1.as_ref())
+                {
+                    continue;
+                }
                 let full = format!(
                     "{}{}",
                     id.0.as_ref().map_or(String::new(), |n| format!("{n}:")),
@@ -472,7 +506,7 @@ fn validate(
                     && *comment != relation.lines["name"][0].0
                 {
                     warnings.push((
-                            ErrorLevel::Error, 
+                            ErrorLevel::Error,
                             obj.id.clone(),
                             format!("This relationship comment looks suspicious: name is '{}' comment is '{comment}'", relation.lines["name"][0].0),
                         ));
@@ -483,7 +517,7 @@ fn validate(
 
                 if relation.obsolete {
                     warnings.push((
-                        ErrorLevel::Error, 
+                        ErrorLevel::Error,
                         obj.id.clone(),
                         format!(
                             "This related term is marked obsolete: '{}|{}'",
@@ -493,7 +527,7 @@ fn validate(
                 }
             } else {
                 warnings.push((
-                    ErrorLevel::InvalidatingError, 
+                    ErrorLevel::InvalidatingError,
                     obj.id.clone(),
                     format!("Referenced relation does not exist in this file: {rel}"),
                 ));
@@ -536,7 +570,7 @@ fn validate(
             for line in lines {
                 if !defined_subsets.contains(line.0.as_ref()) {
                     warnings.push((
-                        ErrorLevel::InvalidatingError, 
+                        ErrorLevel::InvalidatingError,
                         obj.id.clone(),
                         format!("Undefined subset was referenced: '{}'", line.0),
                     ));
@@ -548,7 +582,7 @@ fn validate(
                 && !defined_synonyms.contains(t)
             {
                 warnings.push((
-                    ErrorLevel::InvalidatingError, 
+                    ErrorLevel::InvalidatingError,
                     obj.id.clone(),
                     format!("Undefined synonym was referenced: '{t}'"),
                 ));
