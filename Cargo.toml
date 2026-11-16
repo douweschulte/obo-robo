@@ -10,8 +10,10 @@ clap = {version = "*", features = ["cargo", "derive"]}
 itertools = "*"
 #mzcore = "0.2.0"
 #mzcv = "0.3.0"
-mzcore = {path="../mzcore/mzcore"}
-mzcv = {path="../mzcore/mzcv"}
+mzcore = {path = "../mzcore/mzcore"}
+mzcv = {path = "../mzcore/mzcv"}
+ureq = {version = "3.5", features = ["json"]}
+serde_json = "*"
 
 [profile.release]
 debug = true
