@@ -64,6 +64,9 @@ struct Args {
     /// Ignore warnings just give the errors
     #[arg(long)]
     ignore_warnings: bool,
+    /// Detect the ID ranges
+    #[arg(long)]
+    id_range: bool,
 }
 
 #[allow(clippy::unnecessary_wraps)] // Needed for clap
@@ -115,6 +118,24 @@ fn main() -> ExitCode {
     } else {
         (false, None)
     };
+
+    if args.id_range {
+        let ranges = detect_id_range(&file);
+        let free = free_ranges(&ranges, 2);
+        println!(
+            "ID ranges\nUsed: {}",
+            ranges
+                .iter()
+                .map(|r| format!("{}–{}", r.start, r.last))
+                .join(", ")
+        );
+        println!(
+            "Free (min len 2): {}",
+            free.iter()
+                .map(|r| format!("{}–{}", r.start, r.last))
+                .join(", ")
+        );
+    }
 
     match &args.action {
         Action::Lint => {
@@ -478,12 +499,66 @@ fn validate(
             }
         }
 
-        if obj.obsolete && !obj.relationship.is_empty() {
-            warnings.push((
-                ErrorLevel::InvalidatingError,
-                obj.id.clone(),
-                "This obsoleted term has relationships".to_string(),
-            ));
+        if obj.obsolete {
+            if !obj.relationship.is_empty() {
+                warnings.push((
+                    ErrorLevel::InvalidatingError,
+                    obj.id.clone(),
+                    "Obsolete term has relationships".to_string(),
+                ));
+            }
+
+            if !obj.lines.contains_key("replaced_by") {
+                if obj
+                    .definition
+                    .as_ref()
+                    .is_some_and(|d| contains_any_of(d.0.as_ref(), &["replace", "remap"]))
+                {
+                    warnings.push((
+                    ErrorLevel::Warning,
+                    obj.id.clone(),
+                    "Obsolete term has replaced_by keywords in the definition but no replaced_by set".to_string(),
+                ));
+                }
+
+                if obj.lines.get("comment").is_some_and(|c| {
+                    c.iter()
+                        .any(|c| contains_any_of(c.0.as_ref(), &["replace", "remap"]))
+                }) {
+                    warnings.push((
+                    ErrorLevel::Warning,
+                    obj.id.clone(),
+                    "Obsolete term has replaced_by keywords in the comments but no replaced_by set".to_string(),
+                ));
+                }
+            }
+
+            if !obj.lines.contains_key("consider") {
+                if obj
+                    .definition
+                    .as_ref()
+                    .is_some_and(|d| contains_any_of(d.0.as_ref(), &["consider", "see"]))
+                {
+                    warnings.push((
+                        ErrorLevel::Warning,
+                        obj.id.clone(),
+                        "Obsolete term has consider keywords in the definition but no consider set"
+                            .to_string(),
+                    ));
+                }
+
+                if obj.lines.get("comment").is_some_and(|c| {
+                    c.iter()
+                        .any(|c| contains_any_of(c.0.as_ref(), &["consider", "see"]))
+                }) {
+                    warnings.push((
+                        ErrorLevel::Warning,
+                        obj.id.clone(),
+                        "Obsolete term has consider keywords in the comments but no consider set"
+                            .to_string(),
+                    ));
+                }
+            }
         }
 
         // Check for suspicious comments
@@ -864,6 +939,20 @@ fn get_words(w: &str) -> Vec<String> {
         .collect()
 }
 
+/// Check if a string contains any of the following keywords while ignoring case
+fn contains_any_of(s: &str, kws: &[&str]) -> bool {
+    for (offset, _) in s.char_indices() {
+        for kw in kws {
+            if s.get(offset..offset + kw.len())
+                .is_some_and(|sub| sub.eq_ignore_ascii_case(kw))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn draw_tree(
     ontology: &OboOntology,
     term: usize,
@@ -1024,4 +1113,51 @@ impl OboExtended for OboStanza {
     fn curie(&self) -> String {
         format!("{}|{}", self.id, self.name())
     }
+}
+
+fn detect_id_range(obo: &OboOntology) -> Vec<std::range::RangeInclusive<usize>> {
+    let mut ranges = Vec::new();
+    let mut last_idx: Option<std::range::RangeInclusive<usize>> = None;
+
+    for id in obo
+        .objects
+        .iter()
+        .filter_map(|obj| obj.id.1.parse::<usize>().ok())
+        .sorted()
+    {
+        if let Some(last) = last_idx {
+            if last.last + 1 == id {
+                last_idx = Some((last.start..=id).into());
+            } else {
+                ranges.push(last);
+                last_idx = Some((id..=id).into());
+            }
+        } else {
+            last_idx = Some((id..=id).into());
+        }
+    }
+
+    ranges
+}
+
+fn free_ranges(
+    used_ranges: &[std::range::RangeInclusive<usize>],
+    minimal_size: usize,
+) -> Vec<std::range::RangeInclusive<usize>> {
+    let mut ranges = Vec::new();
+    if used_ranges[0].start >= minimal_size {
+        ranges.push((0..=used_ranges[0].start - 1).into());
+    }
+    for [one, two] in used_ranges.array_windows() {
+        if two.start - one.last > minimal_size {
+            ranges.push((one.last + 1..=two.start - 1).into());
+        }
+    }
+    if let Some(last) = used_ranges.last()
+        && last.last <= usize::MAX - minimal_size
+    {
+        ranges.push((last.last + 1..=usize::MAX).into());
+    }
+
+    ranges
 }
