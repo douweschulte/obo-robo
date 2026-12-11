@@ -2,6 +2,7 @@
 mod fix_psi_mod;
 mod fix_psi_ms;
 mod fix_xlmod;
+mod link_psi_mod;
 mod obo_writer;
 mod update_psi_mod;
 
@@ -64,6 +65,9 @@ struct Args {
     /// Ignore warnings just give the errors
     #[arg(long)]
     ignore_warnings: bool,
+    /// The location where the ChEBI ontology is stored (only used for link)
+    #[arg(long)]
+    chebi: Option<PathBuf>,
 }
 
 #[allow(clippy::unnecessary_wraps)] // Needed for clap
@@ -88,6 +92,8 @@ enum Action {
     Newfmt,
     /// Load an Obo file to search in it interactively
     Search,
+    /// Link PSI-MOD
+    Link,
 }
 
 fn main() -> ExitCode {
@@ -120,6 +126,13 @@ fn main() -> ExitCode {
         Action::Lint => {
             print_errors(
                 validate(&file, changed.as_ref()),
+                args.gh_pr,
+                args.ignore_warnings,
+            );
+        }
+        Action::Link => {
+            print_errors(
+                link_psi_mod::link(&file, args.chebi),
                 args.gh_pr,
                 args.ignore_warnings,
             );
