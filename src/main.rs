@@ -26,10 +26,6 @@ use crate::{
     update_psi_mod::psi_mod_proper_style,
 };
 
-// TODO:
-// - detect if a change was major (and fail immediately), minor, or a patch
-// - ensure that failing PRs can't be merged (merge queue?)
-
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 #[allow(clippy::struct_excessive_bools)]
@@ -68,6 +64,15 @@ struct Args {
     /// The location where the ChEBI ontology is stored (only used for link)
     #[arg(long)]
     chebi: Option<PathBuf>,
+    /// Detect the ID ranges
+    #[arg(long)]
+    id_range: bool,
+    /// Validate PMIDs
+    #[arg(long)]
+    validate_pmids: bool,
+    /// Validate DOIs with the given OpenAlex api key
+    #[arg(long)]
+    validate_dois: Option<String>,
 }
 
 #[allow(clippy::unnecessary_wraps)] // Needed for clap
@@ -122,10 +127,33 @@ fn main() -> ExitCode {
         (false, None)
     };
 
+    if args.id_range {
+        let ranges = detect_id_range(&file);
+        let free = free_ranges(&ranges, 2);
+        println!(
+            "ID ranges\nUsed: {}",
+            ranges
+                .iter()
+                .map(|r| format!("{}–{}", r.start, r.last))
+                .join(", ")
+        );
+        println!(
+            "Free (min len 2): {}",
+            free.iter()
+                .map(|r| format!("{}–{}", r.start, r.last))
+                .join(", ")
+        );
+    }
+
     match &args.action {
         Action::Lint => {
             print_errors(
-                validate(&file, changed.as_ref()),
+                validate(
+                    &file,
+                    changed.as_ref(),
+                    args.validate_pmids,
+                    args.validate_dois.as_deref(),
+                ),
                 args.gh_pr,
                 args.ignore_warnings,
             );
@@ -144,7 +172,12 @@ fn main() -> ExitCode {
             args.fix_cross_ids,
         ),
         Action::Fix => {
-            let mut errors = validate(&file, changed.as_ref());
+            let mut errors = validate(
+                &file,
+                changed.as_ref(),
+                args.validate_pmids,
+                args.validate_dois.as_deref(),
+            );
 
             errors.extend(fix(&mut file, changed.as_ref(), args.fix_all));
             let error = !errors.iter().all(|(l, _, _)| *l == ErrorLevel::Warning);
@@ -331,6 +364,8 @@ impl ErrorLevel {
 fn validate(
     ontology: &OboOntology,
     subset: Option<&HashSet<OboIdentifier>>,
+    validate_pmids: bool,
+    validate_dois: Option<&str>,
 ) -> Vec<(ErrorLevel, OboIdentifier, String)> {
     let mut warnings = Vec::new();
     let mut names = HashSet::new();
@@ -355,6 +390,17 @@ fn validate(
         .filter(|o| o.stanza_type == OboStanzaType::Typedef)
         .flat_map(|o| [o.id.to_string(), o.name().to_string()])
         .collect();
+
+    let mut pmids = Vec::new();
+    let mut dois = Vec::new();
+
+    if !ontology.headers.iter().any(|h| h.0.as_ref() == "ontology") {
+        warnings.push((
+            ErrorLevel::InvalidatingError,
+            OboIdentifier::default(),
+            "No 'ontology' defined in the header".to_string(),
+        ));
+    }
 
     for obj in &ontology.objects {
         if subset.is_some_and(|s| !s.contains(&obj.id)) {
@@ -425,6 +471,10 @@ fn validate(
                             obj.id.clone(),
                             format!("Unknown cross-id: {o}"),
                         ));
+                    } else if let CrossId::PubMed(pmid) = &id {
+                        pmids.push((*pmid, obj.id.clone()));
+                    } else if let CrossId::DOI(Some(prefix), suffix) = &id {
+                        dois.push((format!("10.{prefix}/{suffix}"), obj.id.clone()));
                     }
                 } else {
                     warnings.push((
@@ -491,12 +541,66 @@ fn validate(
             }
         }
 
-        if obj.obsolete && !obj.relationship.is_empty() {
-            warnings.push((
-                ErrorLevel::InvalidatingError,
-                obj.id.clone(),
-                "This obsoleted term has relationships".to_string(),
-            ));
+        if obj.obsolete {
+            if !obj.relationship.is_empty() {
+                warnings.push((
+                    ErrorLevel::InvalidatingError,
+                    obj.id.clone(),
+                    "Obsolete term has relationships".to_string(),
+                ));
+            }
+
+            if !obj.lines.contains_key("replaced_by") {
+                if obj
+                    .definition
+                    .as_ref()
+                    .is_some_and(|d| contains_any_of(d.0.as_ref(), &["replace", "remap"]))
+                {
+                    warnings.push((
+                    ErrorLevel::Warning,
+                    obj.id.clone(),
+                    "Obsolete term has replaced_by keywords in the definition but no replaced_by set".to_string(),
+                ));
+                }
+
+                if obj.lines.get("comment").is_some_and(|c| {
+                    c.iter()
+                        .any(|c| contains_any_of(c.0.as_ref(), &["replace", "remap"]))
+                }) {
+                    warnings.push((
+                    ErrorLevel::Warning,
+                    obj.id.clone(),
+                    "Obsolete term has replaced_by keywords in the comments but no replaced_by set".to_string(),
+                ));
+                }
+            }
+
+            if !obj.lines.contains_key("consider") {
+                if obj
+                    .definition
+                    .as_ref()
+                    .is_some_and(|d| contains_any_of(d.0.as_ref(), &["consider", "see"]))
+                {
+                    warnings.push((
+                        ErrorLevel::Warning,
+                        obj.id.clone(),
+                        "Obsolete term has consider keywords in the definition but no consider set"
+                            .to_string(),
+                    ));
+                }
+
+                if obj.lines.get("comment").is_some_and(|c| {
+                    c.iter()
+                        .any(|c| contains_any_of(c.0.as_ref(), &["consider", "see"]))
+                }) {
+                    warnings.push((
+                        ErrorLevel::Warning,
+                        obj.id.clone(),
+                        "Obsolete term has consider keywords in the comments but no consider set"
+                            .to_string(),
+                    ));
+                }
+            }
         }
 
         // Check for suspicious comments
@@ -603,6 +707,13 @@ fn validate(
         }
     }
 
+    if validate_pmids {
+        warnings.extend(external_validate_pmids(&pmids));
+    }
+    if let Some(api_key) = validate_dois {
+        warnings.extend(external_validate_dois(&dois, api_key));
+    }
+
     warnings
 }
 
@@ -611,6 +722,36 @@ fn fix(
     subset: Option<&HashSet<OboIdentifier>>,
     fix_all: bool,
 ) -> Vec<(ErrorLevel, OboIdentifier, String)> {
+    let name_index: HashMap<OboIdentifier, Box<str>> = ontology
+        .objects
+        .iter()
+        .flat_map(|o| {
+            std::iter::once((o.id.clone(), o.name().into())).chain(
+                o.lines
+                    .get("alt_id")
+                    .map(move |alt_ids| {
+                        alt_ids.iter().filter_map(move |(alt_id, _, _)| {
+                            alt_id
+                                .parse::<OboIdentifier>()
+                                .ok()
+                                .map(|ai| (ai, o.name().into()))
+                        })
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
+        })
+        .collect();
+
+    // Add name comments to empty relationships and `is_a`s
+    for obj in &mut ontology.objects {
+        for relation in &mut obj.relationship {
+            if relation.3.is_none() {
+                relation.3 = name_index.get(&relation.1).cloned();
+            }
+        }
+    }
+
     if let Some((_, name, _, _)) = ontology.headers.iter().find(|h| h.0.as_ref() == "ontology") {
         match name.as_ref() {
             "xlmod" => fix_xlmod::fix_xlmod(ontology, subset, fix_all),
@@ -707,11 +848,11 @@ fn interactive_session(ontology: &OboOntology) -> bool {
         .iter()
         .enumerate()
         .flat_map(|(i, o)| {
-            [(o.id.clone(), i)].into_iter().chain(
+            std::iter::once((o.id.clone(), i)).chain(
                 o.lines
                     .get("alt_id")
                     .map(move |alt_ids| {
-                        alt_ids.into_iter().filter_map(move |(alt_id, _, _)| {
+                        alt_ids.iter().filter_map(move |(alt_id, _, _)| {
                             alt_id.parse::<OboIdentifier>().ok().map(|ai| (ai, i))
                         })
                     })
@@ -877,6 +1018,20 @@ fn get_words(w: &str) -> Vec<String> {
         .collect()
 }
 
+/// Check if a string contains any of the following keywords while ignoring case
+fn contains_any_of(s: &str, kws: &[&str]) -> bool {
+    for (offset, _) in s.char_indices() {
+        for kw in kws {
+            if s.get(offset..offset + kw.len())
+                .is_some_and(|sub| sub.eq_ignore_ascii_case(kw))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn draw_tree(
     ontology: &OboOntology,
     term: usize,
@@ -1037,4 +1192,176 @@ impl OboExtended for OboStanza {
     fn curie(&self) -> String {
         format!("{}|{}", self.id, self.name())
     }
+}
+
+fn detect_id_range(obo: &OboOntology) -> Vec<std::range::RangeInclusive<usize>> {
+    let mut ranges = Vec::new();
+    let mut last_idx: Option<std::range::RangeInclusive<usize>> = None;
+
+    for id in obo
+        .objects
+        .iter()
+        .filter_map(|obj| obj.id.1.parse::<usize>().ok())
+        .sorted()
+    {
+        if let Some(last) = last_idx {
+            if last.last + 1 == id {
+                last_idx = Some((last.start..=id).into());
+            } else {
+                ranges.push(last);
+                last_idx = Some((id..=id).into());
+            }
+        } else {
+            last_idx = Some((id..=id).into());
+        }
+    }
+
+    ranges
+}
+
+fn free_ranges(
+    used_ranges: &[std::range::RangeInclusive<usize>],
+    minimal_size: usize,
+) -> Vec<std::range::RangeInclusive<usize>> {
+    let mut ranges = Vec::new();
+    if used_ranges[0].start >= minimal_size {
+        ranges.push((0..=used_ranges[0].start - 1).into());
+    }
+    for [one, two] in used_ranges.array_windows() {
+        if two.start - one.last > minimal_size {
+            ranges.push((one.last + 1..=two.start - 1).into());
+        }
+    }
+    if let Some(last) = used_ranges.last()
+        && last.last <= usize::MAX - minimal_size
+    {
+        ranges.push((last.last + 1..=usize::MAX).into());
+    }
+
+    ranges
+}
+
+/// Call out to the PubMed API to see if all PMIDs are valid.
+fn external_validate_pmids(
+    pmids: &[(usize, OboIdentifier)],
+) -> Vec<(ErrorLevel, OboIdentifier, String)> {
+    let mut errors = Vec::new();
+    let mut nonexisting = Vec::new();
+
+    for chunk in &pmids.iter().map(|(p, _)| *p).unique().sorted().chunks(200) {
+        let url = format!(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id={}",
+            chunk.into_iter().join(",")
+        );
+
+        let body = ureq::get(url)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+
+        if let serde_json::Value::Object(obj) = body {
+            if let serde_json::Value::Object(ref obj) = obj["result"] {
+                for (key, value) in obj {
+                    if key == "uids" {
+                        continue;
+                    }
+                    if let serde_json::Value::Object(child) = value {
+                        if child.contains_key("error") {
+                            if let Ok(id) = key.parse::<usize>() {
+                                nonexisting.push(id);
+                            } else {
+                                eprintln!(
+                                    "Failed to parse PubMed E-Utils response at item: {key}, invalid PMID"
+                                );
+                            }
+                        }
+                        // In theory the IDs could be converted into DOIs if needed here
+                    } else {
+                        eprintln!(
+                            "Failed to parse PubMed E-Utils response at item: {key}, not an object"
+                        );
+                    }
+                }
+            } else {
+                eprintln!("Failed to parse PubMed E-Utils response");
+            }
+        } else {
+            eprintln!("Failed to parse PubMed E-Utils response");
+        }
+    }
+
+    for el in nonexisting {
+        for (_, item) in pmids.iter().filter(|(id, _)| *id == el) {
+            errors.push((
+                ErrorLevel::Error,
+                item.clone(),
+                format!("PMID '{el}' does not exist"),
+            ));
+        }
+    }
+    errors
+}
+
+/// Call out to the OpenAlex API to see if all DOIs are valid.
+/// TODO: cannot handle short DOIs (but those are also not used I think, and those are not selected in the main validation loop)
+fn external_validate_dois(
+    dois: &[(String, OboIdentifier)],
+    api_key: &str,
+) -> Vec<(ErrorLevel, OboIdentifier, String)> {
+    let mut errors = Vec::new();
+    let mut nonexisting = Vec::new();
+
+    for chunk in &dois.iter().map(|(p, _)| p).unique().sorted().chunks(100) {
+        let mut left = chunk.collect::<Vec<_>>();
+        let url = format!(
+            "https://api.openalex.org/works?per_page=100&select=ids,doi&api_key={api_key}&filter=doi:{}",
+            left.iter().join("|")
+        );
+
+        let body = ureq::get(url)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+
+        if let serde_json::Value::Object(obj) = body {
+            if let serde_json::Value::Array(ref obj) = obj["results"] {
+                for element in obj {
+                    if let serde_json::Value::Object(child) = element {
+                        if let Some(doi) = child
+                            .get("doi")
+                            .and_then(|d| d.as_str())
+                            .map(|d| d.trim_start_matches("https://doi.org/"))
+                        {
+                            left.retain(|d| *d != doi);
+                        }
+
+                        // In theory the IDs could be converted into PMIDs, or PMCIDs if needed here
+                    } else {
+                        eprintln!("Failed to parse OpenAlex response at item, not an object");
+                    }
+                }
+            } else {
+                eprintln!("Failed to parse OpenAlex response");
+            }
+        } else {
+            eprintln!("Failed to parse OpenAlex response");
+        }
+
+        nonexisting.extend(left);
+    }
+
+    for el in nonexisting {
+        for (_, item) in dois.iter().filter(|(id, _)| id == el) {
+            errors.push((
+                ErrorLevel::Error,
+                item.clone(),
+                format!("DOI '{el}' does not exist"),
+            ));
+        }
+    }
+    errors
 }
