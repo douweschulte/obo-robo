@@ -77,7 +77,19 @@ pub fn link(
             if let Ok(id) = item.id.1.parse::<usize>()
                 && (smiles.is_some() || formula.is_some() || monoisotopic.is_some())
             {
-                items.insert(id, (smiles, formula, monoisotopic));
+                items.insert(id, (smiles.clone(), formula.clone(), monoisotopic, None));
+                if let Some(alt_ids) = item.lines.get("alt_id") {
+                    for (alt_id, _, _) in alt_ids {
+                        if let Ok(alt_id) =
+                            alt_id.trim().trim_start_matches("CHEBI:").parse::<usize>()
+                        {
+                            items.insert(
+                                alt_id,
+                                (smiles.clone(), formula.clone(), monoisotopic, Some(id)),
+                            );
+                        }
+                    }
+                }
             }
         }
         Some(items)
@@ -165,7 +177,15 @@ pub fn link(
             for cid in &def.1 {
                 match CrossId::try_from(cid.clone()) {
                     Ok(CrossId::ChEBI(chebi_id)) => {
-                        if chebi.as_ref().is_some_and(|c| !c.contains_key(&chebi_id)) {
+                        if let Some(chebi_item) = chebi.as_ref().and_then(|c| c.get(&chebi_id)) {
+                            if let Some(actual_id) = chebi_item.3 {
+                                errors.push((
+                                    ErrorLevel::Warning,
+                                    item.id.clone(),
+                                    format!("Cross-id 'CHEBI:{chebi_id}' is an alternate ID for 'CHEBI:{actual_id}'"),
+                                ))
+                            }
+                        } else {
                             errors.push((
                                 ErrorLevel::Error,
                                 item.id.clone(),
@@ -212,6 +232,13 @@ pub fn link(
                                         format!("Monoisotopic mass `{mono}` is more than 0.1 Da different from monoisotopic mass in ChEBI `{mono_chebi}`"),
                                     ));
                                 }
+                            }
+                            if let Some(actual_id) = chebi_item.3 {
+                                errors.push((
+                                    ErrorLevel::Warning,
+                                    item.id.clone(),
+                                    format!("Cross-id 'CHEBI:{chebi_id}' is an alternate ID for 'CHEBI:{actual_id}'"),
+                                ))
                             }
                         } else {
                             errors.push((
